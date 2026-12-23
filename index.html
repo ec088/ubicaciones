@@ -1,0 +1,63 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Ubicaciones</title>
+<link rel="manifest" href="manifest.json">
+<style>
+:root{--bg:#eef1f4;--c:#fff;--t:#17212b;--m:#5b6875;--a:#f2b705;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#121a22;--c:#1d2833;--t:#eef2f5;--m:#9aa8b5}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:16px system-ui,sans-serif;padding:12px;max-width:560px;margin:auto}
+input,button{font:inherit;width:100%;padding:12px;border-radius:8px;border:1px solid var(--m);background:var(--c);color:var(--t);margin:4px 0}
+button{background:var(--a);border:0;color:#17212b;font-weight:600}
+.card{background:var(--c);border-left:6px solid var(--a);border-radius:8px;padding:12px;margin:10px 0}
+small{color:var(--m)}#q{font-size:22px}
+</style></head><body>
+<div id="estado"></div>
+<div id="login"><input id="url" placeholder="Enlace de Apps Script (/exec)"><input id="usuario" placeholder="Tu nombre"><input id="clave" type="password" placeholder="Clave"><button id="entrar">Entrar y descargar datos</button></div>
+<div id="app" hidden><input id="q" placeholder="Código o referencia" autocomplete="off"><div id="res"></div><div id="conf"></div><button id="sync">Sincronizar</button></div>
+<script>
+const $=id=>document.getElementById(id);
+let S={cfg:null,filas:[],cola:[],conf:[],fecha:''},db,enviando=[],ocupado=false;
+const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('ubic',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const guardar=()=>new Promise((ok,no)=>{const t=db.transaction('k','readwrite');t.objectStore('k').put(S,'s');t.oncomplete=ok;t.onerror=()=>no(t.error)});
+function estado(msg){$('estado').innerHTML='<small></small>';$('estado').firstChild.textContent=msg||(navigator.onLine?'Con conexión':'Sin conexión')+'. Pendientes: '+S.cola.length+'. Datos del '+(S.fecha||'—')}
+function el(tag,txt,p){const e=document.createElement(tag);e.textContent=txt;p.appendChild(e);return e}
+function aplicar(q){const f=S.filas.find(f=>f[0]===q.c);if(f)f[4+q.n]=q.val}
+function buscar(){
+  const v=$('q').value.trim().toUpperCase(),r=$('res');r.textContent='';if(!v)return;
+  const hall=S.filas.filter(f=>f[0].toUpperCase()===v||f[1].toUpperCase()===v).slice(0,20);
+  if(!hall.length)el('p','No se encontró ese código o referencia.',r);
+  hall.forEach(f=>{
+    const c=el('div','',r);c.className='card';
+    el('b',f[0]+'  '+f[2],c);el('br','',c);el('small','Ref. '+f[1],c);
+    const ins=[1,2].map(n=>{el('p','Ubicación física '+n+' (SAP: '+(f[2+n]||'—')+')',c);const i=el('input','',c);i.value=f[4+n];i.autocapitalize='characters';return i});
+    el('button','Guardar',c).onclick=async()=>{
+      ins.forEach((i,k)=>{
+        const n=k+1,val=i.value.trim().toUpperCase().replace(/^[=+]+/,''),old=f[4+n];
+        if(val===old)return;
+        const p=S.cola.find(q=>q.c===f[0]&&q.n===n&&!enviando.includes(q));
+        if(p){p.val=val;p.t=Date.now()}else S.cola.push({c:f[0],n,old,val,t:Date.now()});
+        f[4+n]=val;
+      });
+      await guardar();estado('Guardado en el celular.');sincronizar();
+    };
+  });
+}
+async function sincronizar(){
+  if(ocupado||!S.cfg||!navigator.onLine)return estado();
+  ocupado=true;enviando=S.cola.slice();estado('Sincronizando…');
+  try{
+    const res=await fetch(S.cfg.url,{method:'POST',body:JSON.stringify({clave:S.cfg.clave,usuario:S.cfg.usuario,cambios:enviando})});
+    const d=await res.json();if(d.error)throw new Error(d.error);
+    S.cola=S.cola.filter(q=>!enviando.includes(q));
+    S.filas=d.filas;S.cola.forEach(aplicar);S.conf=d.conflictos;S.fecha=new Date().toLocaleString();
+    await guardar();$('login').hidden=true;$('app').hidden=false;conflictos();estado();
+    if(!$('res').contains(document.activeElement))buscar();
+  }catch(e){estado('No se pudo sincronizar: '+e.message)}
+  finally{ocupado=false;enviando=[]}
+}
+function conflictos(){const c=$('conf');c.textContent='';S.conf.forEach(x=>el('p','No se guardó '+x.c+' (ubicación '+x.n+'): pusiste "'+x.val+'", pero en la hoja dice "'+(x.actual??'código no encontrado')+'". Revísalo.',c).className='card')}
+$('entrar').onclick=()=>{S.cfg={url:$('url').value.trim(),usuario:$('usuario').value.trim(),clave:$('clave').value};if(!S.cfg.url||!S.cfg.usuario)return estado('Falta el enlace o tu nombre.');sincronizar()};
+$('q').oninput=buscar;$('sync').onclick=sincronizar;addEventListener('online',sincronizar);addEventListener('offline',()=>estado());
+(async()=>{db=await idb();const g=await new Promise(ok=>{const r=db.transaction('k').objectStore('k').get('s');r.onsuccess=()=>ok(r.result)});
+if(g){S=g;if(S.filas.length){$('login').hidden=true;$('app').hidden=false;conflictos()}}
+estado();sincronizar();navigator.storage?.persist?.();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
+</script></body></html>
